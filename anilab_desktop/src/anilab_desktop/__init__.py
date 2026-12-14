@@ -1,1 +1,0 @@
-"""Desktop client for AniMelo."""

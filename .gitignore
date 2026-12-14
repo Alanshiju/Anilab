@@ -1,22 +1,28 @@
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-*.egg-info/
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-
-# Virtual environments
-.venv/
-venv/
-env/
-
-# Build / distribution artifacts
+# Build / dependencies
+**/target/
+**/node_modules/
+**/dist/
 build/
 dist/
 *.spec
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Local scripts, binaries & installers
+*.local.py
 *.exe
+*.msi
+
+# Local user runtime & logs
+state.json
+config.json
+match_overrides.json
+streams.json
+*.log
 
 # IDE / OS files
 .vscode/
@@ -24,16 +30,3 @@ dist/
 .DS_Store
 Thumbs.db
 desktop.ini
-
-# APK & decompiled artifacts
-*.apk
-*.apkm
-*.xapk
-decompiled*/
-
-# Local user runtime & logs
-state.json
-streams.json
-*.log
-scripts/resolver.local.py
-anilab_desktop/scripts/resolver.local.py

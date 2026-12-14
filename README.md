@@ -1,84 +1,75 @@
 # AniLab Desktop
 
-A modern **PySide6 / Qt 6** desktop anime catalog and pluggable **MPV / VLC** playback shell powered by **AniList GraphQL** (`graphql.anilist.co`) with **Jikan API v4** (`api.jikan.moe`) fallback, featuring an Apple-inspired frosted-glass UI, 60fps smooth scrolling, custom multi-size icon, watch-progress tracking, in-app trailer viewing (`QWebEngineView`), and custom HTTP header (`Referer`, `User-Agent`) & subtitle forwarding.
+A fast, native **Rust + Tauri v2 + React + TypeScript + Tailwind CSS** desktop anime catalog and pluggable **MPV** playback shell. Built for sub-second native startup, featuring an Apple-inspired frosted-glass UI with Windows 11 Mica vibrancy, **AniList GraphQL** feeds (`Latest Episodes`, `Weekly Release Calendar`, `Search`), persistent disk caching, watch-progress tracking, and per-title `Fix Match` overrides.
 
 ---
 
-## Highlights & Tech Stack
-* **Python 3.11+**
-* **PySide6 (Qt for Python)** — frosted-glass UI with cached deep-space ambient backdrop, 2-line elided `AnimeCard`s with cached rounded posters, `SmoothScrollArea`, blurred poster-tinted hero banners, Windows DWM styling, and `QWebEngineView`
-* **Custom App Icon (`assets/anilab.ico`)** — multi-size Windows icon (`16px`–`256px`) generated via `scripts/generate_icon.py`
-* **AniList GraphQL (`https://graphql.anilist.co`) & Jikan API v4 (`https://api.jikan.moe/v4`)** — fast primary catalog with TTL caching and automatic fallback
-* **HTTPX & Pydantic v2** — typed catalog, config, and playback models
-* **MPV & VLC Media Player** — external desktop playback with caching, HTTP header fields, audio/subtitle track forwarding, and browser fallback
-* **PyInstaller (`build_exe.ps1`)** — single-file (`--onefile --windowed --noconsole`) Windows build script
-* **pytest** — unit test suite
+## Highlights & Architecture
+* **Native Tauri v2 + Rust Backend (`anilab_tauri/src-tauri/`):**
+  * **`anilist.rs` & `storage.rs`**: Queries AniList GraphQL (`https://graphql.anilist.co`) for true chronological `Latest Episodes` (`airingSchedules`, deduplicated and non-adult), a full 7-day `Weekly Release Calendar` (cached by local date `YYYY-MM-DD`), and `Search` (`[SEARCH_MATCH, POPULARITY_DESC]` with English, Romaji, and synonyms). Persists JSON caches under `%LOCALAPPDATA%\AniLabTauri\cache\` for instant stale-while-revalidate startup.
+  * **`player.rs`**: Silently locates and launches `mpv.exe` (`CREATE_NO_WINDOW`) with HLS bitrate capping (`--hls-bitrate=3200000`), generous demuxer caching (`--cache=yes --cache-secs=90 --demuxer-max-bytes=120M`), HTTP header forwarding (`Referer`, `User-Agent`), and external audio/subtitle tracks. Persists watch progress in `%LOCALAPPDATA%\AniLabTauri\state.json`.
+  * **`resolver.rs`**: Sanitizes search strings, generates ordinal-swapped & Romaji/synonym candidates, and invokes a user-configured `resolverCommand` (or the bundled `resources/resolver.py` stub) with optional per-ID `Fix Match` overrides (`match_overrides.json`).
+  * **Startup Environment Health Check**: Automatically checks for `mpv.exe`, `python`, and a reachable resolver command on startup, offering one-click `winget` installation prompts if missing.
+* **React + TypeScript + Tailwind CSS Frontend (`anilab_tauri/src/`):**
+  * Windows 11 Mica vibrancy (`window-vibrancy`) + CSS `backdrop-filter: blur(20px)` glass panels and ambient mesh gradients.
+  * Responsive CSS Grid layout (`Latest Episodes`, Mon–Sun `Calendar` with local release times, debounced `Search` with fuzzy re-ranking).
+  * Details view with blurred poster hero banner, **Play Next**, **Episodes** picker, **Fix Match / Override Title** (`query` + `Result Index`), and **Watch Trailer**.
 
 ---
 
-## Architecture Overview
+## Project Layout
 
 ```text
-anilab_desktop/
-├── assets/
-│   └── anilab.ico              # Multi-size glassmorphism Windows icon
-├── build_exe.ps1               # Single-EXE PyInstaller build script
-├── launch_anilab.bat           # Windows one-click launcher
-├── start_app.ps1               # Auto-configures player/resolver and launches UI
-├── pyproject.toml
-├── scripts/
-│   ├── generate_icon.py        # Renders assets/anilab.ico via PySide6 QPainter
-│   ├── local_upstream.py       # Optional local FastAPI server backed by streams.json
-│   └── resolver.py             # Neutral resolver stub (reads streams.json or custom plugin)
-├── src/anilab_desktop/
-│   ├── api/                    # AniListCatalogClient + JikanCatalogClient + FallbackCatalogClient
-│   ├── models/                 # Pydantic v2 catalog, config, and account models
-│   ├── playback/
-│   │   ├── launcher.py         # MPV/VLC discovery, header/subtitle CLI forwarding, browser fallback
-│   │   └── providers.py        # StreamProvider protocol + JSON, HTTP, Command, Bundled, Fallback providers
-│   ├── state/                  # LocalStore (~/.anilab_desktop/state.json)
-│   └── ui/                     # Frosted-glass views, AnimeCard grid, EpisodesDialog, AddStreamDialog, PlayerView
-└── tests/                      # Unit tests (models, catalog clients, playback, providers)
+anilab_tauri/
+├── package.json
+├── vite.config.ts
+├── tailwind.config.js
+├── src/
+│   ├── App.tsx                       # Top glass nav, Latest Episodes, Calendar, Search, Env Banner
+│   ├── types.ts
+│   └── components/
+│       ├── AnimeCard.tsx             # Frosted glass card with lazy poster & local time badge
+│       ├── DetailsView.tsx           # Hero banner, Play Next, Episodes modal, Fix Match modal
+│       └── SettingsModal.tsx         # MPV path & local resolver command configuration
+└── src-tauri/
+    ├── Cargo.toml
+    ├── tauri.conf.json               # Bundle config (MSI + NSIS, resources/resolver.py, icon)
+    ├── icons/anilab.ico
+    ├── resources/
+    │   └── resolver.py               # Public-safe example resolver stub (streams.json lookup)
+    └── src/
+        ├── anilist.rs                # AniList GraphQL client + disk cache
+        ├── lib.rs                    # Tauri commands & Mica vibrancy setup
+        ├── models.rs                 # Serde models
+        ├── player.rs                 # Silent MPV discovery & launcher
+        ├── resolver.rs               # Query sanitizer, candidate builder & resolver runner
+        └── storage.rs                # Config, watch state, match_overrides & JSON cache
 ```
-
-### Pluggable `StreamProvider` System
-`src/anilab_desktop/playback/providers.py` defines the `StreamProvider` protocol (`search_match`, `list_episodes`, `resolve_stream`):
-* **`JsonStreamProvider`**: Reads/writes local user-supplied stream entries in `~/.anilab_desktop/streams.json` (editable via the in-app **Add / Update Stream** dialog).
-* **`HttpJsonStreamProvider`**: Queries a user-configured REST endpoint (`live_provider.base_url` in `~/.anilab_desktop/state.json`).
-* **`ResolverCommandProvider` / `BundledResolverProvider`**: Invokes a local user-supplied script/executable (`scripts/resolver.py` by default).
-* **`FallbackStreamProvider`**: Chains configured providers in order (`Auto (Fallback)` mode).
 
 ---
 
-## Setup & Usage
+## Development & Building Installers
 
-1. **Install dependencies:**
+1. **Install frontend dependencies:**
    ```powershell
-   cd anilab_desktop
-   pip install -e ".[dev]"
+   cd anilab_tauri
+   npm install
    ```
 
-2. **Run the desktop app:**
-   * Double-click `anilab_desktop\launch_anilab.bat` (or run `.\anilab_desktop\start_app.ps1`), or launch directly:
-     ```powershell
-     cd anilab_desktop
-     $env:PYTHONPATH = "src"
-     python -m anilab_desktop
-     ```
-
-3. **Run tests:**
+2. **Run in development mode:**
    ```powershell
-   cd anilab_desktop
-   pytest -v
+   cd anilab_tauri
+   npm run tauri dev
    ```
 
-4. **Build standalone Windows `.exe` (optional):**
+3. **Build Windows installers (`.msi` and NSIS `-setup.exe`):**
    ```powershell
-   cd anilab_desktop
-   .\build_exe.ps1
+   cd anilab_tauri
+   npm run tauri build
    ```
+   Installers are output to `anilab_tauri/src-tauri/target/release/bundle/msi/` and `anilab_tauri/src-tauri/target/release/bundle/nsis/`.
 
 ---
 
 ## Disclaimer
-This software does **not** host, bundle, scrape, or provide any media streams or copyrighted content. Catalog metadata is fetched from the public **AniList GraphQL API** (`graphql.anilist.co`) and **Jikan API v4** (`api.jikan.moe`), and episode playback is intended strictly for user-supplied, authorized media sources and local files.
+This software does **not** host, bundle, scrape, or provide any media streams or copyrighted content. Catalog metadata is fetched from the public **AniList GraphQL API** (`graphql.anilist.co`), and episode playback is intended strictly for user-supplied, authorized media sources and local files.

@@ -1,0 +1,46 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    background: transparent;
+  }
+}
+
+.ambient-bg {
+  background-color: #070911;
+  background-image:
+    radial-gradient(at 15% 12%, rgba(112, 72, 232, 0.28) 0px, transparent 52%),
+    radial-gradient(at 86% 84%, rgba(32, 130, 195, 0.22) 0px, transparent 52%),
+    radial-gradient(at 50% 0%, rgba(168, 130, 255, 0.14) 0px, transparent 45%);
+}
+
+.glass-panel {
+  background: rgba(24, 26, 38, 0.58);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(168, 130, 255, 0.58);
+}
