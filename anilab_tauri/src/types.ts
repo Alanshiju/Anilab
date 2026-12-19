@@ -51,3 +51,11 @@ export interface MatchOverride {
   query?: string | null;
   index?: number | null;
 }
+
+export interface ContinueWatchingItem {
+  anime: AnimeSummary;
+  episode: string;
+  position: number;
+  duration: number;
+  updatedAt: number;
+}

@@ -1,12 +1,27 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { AlertTriangle, Calendar, Download, Flame, RefreshCw, Search, Settings } from "lucide-react";
+import { listen } from "@tauri-apps/api/event";
+import {
+  AlertTriangle,
+  Calendar,
+  Clock,
+  Download,
+  Flame,
+  Heart,
+  Info,
+  Loader2,
+  Play,
+  RefreshCw,
+  Search,
+  Settings,
+  X,
+} from "lucide-react";
 import { AnimeCard } from "./components/AnimeCard";
 import { DetailsView } from "./components/DetailsView";
 import { SettingsModal } from "./components/SettingsModal";
-import { AnimeSummary, EnvironmentStatus } from "./types";
+import { AnimeSummary, ContinueWatchingItem, EnvironmentStatus } from "./types";
 
-type Tab = "latest" | "calendar" | "search";
+type Tab = "latest" | "continue" | "wishlist" | "calendar" | "search";
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
 
@@ -33,6 +48,17 @@ function getLocalWeekRange(): { weekStart: number; weekEnd: number; dateKey: str
   };
 }
 
+function formatDuration(secs: number): string {
+  const total = Math.max(0, Math.floor(secs));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  }
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
 function fuzzyScore(item: AnimeSummary, query: string): number {
   const q = query.trim().toLowerCase();
   if (!q) return 0;
@@ -56,6 +82,12 @@ export function App() {
   const [latest, setLatest] = useState<AnimeSummary[]>([]);
   const [latestStatus, setLatestStatus] = useState("Loading latest episodes...");
 
+  const [continueList, setContinueList] = useState<ContinueWatchingItem[]>([]);
+  const [resumingId, setResumingId] = useState<number | null>(null);
+  const [resumeError, setResumeError] = useState<string>("");
+
+  const [wishlist, setWishlist] = useState<AnimeSummary[]>([]);
+
   const [calendarItems, setCalendarItems] = useState<AnimeSummary[]>([]);
   const [selectedDay, setSelectedDay] = useState<number>(getTodayWeekdayIndex);
   const [calendarStatus, setCalendarStatus] = useState("Loading weekly calendar...");
@@ -63,6 +95,78 @@ export function App() {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<AnimeSummary[]>([]);
   const [searchStatus, setSearchStatus] = useState("Enter an anime title to search.");
+
+  const wishlistIds = useMemo(
+    () => new Set(wishlist.map((w) => w.id)),
+    [wishlist]
+  );
+
+  const refreshEnvironment = useCallback(async () => {
+    try {
+      const status = await invoke<EnvironmentStatus>("check_environment");
+      setEnvStatus(status);
+    } catch {
+      // ignore outside Tauri
+    }
+  }, []);
+
+  const loadWishlist = useCallback(async () => {
+    try {
+      const items = await invoke<AnimeSummary[]>("get_wishlist");
+      setWishlist(items);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const loadContinueWatching = useCallback(async () => {
+    try {
+      const items = await invoke<ContinueWatchingItem[]>("get_continue_watching");
+      setContinueList(items);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleToggleWishlist = useCallback(async (anime: AnimeSummary) => {
+    try {
+      const updated = await invoke<AnimeSummary[]>("toggle_wishlist", { anime });
+      setWishlist(updated);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleDirectResume = useCallback(async (entry: ContinueWatchingItem) => {
+    setResumingId(entry.anime.id);
+    setResumeError("");
+    try {
+      await invoke<string>("play_episode", {
+        animeId: entry.anime.id,
+        title: entry.anime.title,
+        altTitle: entry.anime.romajiTitle ?? null,
+        synonyms: entry.anime.synonyms,
+        episode: entry.episode,
+        anime: entry.anime,
+        startSeconds: entry.position,
+      });
+    } catch (err) {
+      setResumeError(String(err));
+    } finally {
+      setResumingId(null);
+    }
+  }, []);
+
+  const handleRemoveContinue = useCallback(async (animeId: number) => {
+    try {
+      const updated = await invoke<ContinueWatchingItem[]>("remove_continue_watching", {
+        animeId,
+      });
+      setContinueList(updated);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const loadLatest = useCallback(async (force = false) => {
     if (!force) {
@@ -120,20 +224,20 @@ export function App() {
     }
   }, []);
 
-  const refreshEnvironment = useCallback(async () => {
-    try {
-      const status = await invoke<EnvironmentStatus>("check_environment");
-      setEnvStatus(status);
-    } catch {
-      // ignore if outside Tauri
-    }
-  }, []);
-
   useEffect(() => {
     refreshEnvironment();
     loadLatest(false);
     loadCalendar(false);
-  }, [refreshEnvironment, loadLatest, loadCalendar]);
+    loadWishlist();
+    loadContinueWatching();
+
+    const unlistenPromise = listen("continue-watching-updated", () => {
+      loadContinueWatching();
+    });
+    return () => {
+      unlistenPromise.then((unlisten) => unlisten());
+    };
+  }, [refreshEnvironment, loadLatest, loadCalendar, loadWishlist, loadContinueWatching]);
 
   useEffect(() => {
     const q = searchQuery.trim();
@@ -166,9 +270,17 @@ export function App() {
       .sort((a, b) => (a.airingAt ?? 0) - (b.airingAt ?? 0));
   }, [calendarItems, selectedDay]);
 
+  const navTabs: { id: Tab; label: string; icon: typeof Flame }[] = [
+    { id: "latest", label: "Latest Episodes", icon: Flame },
+    { id: "continue", label: "Continue Watching", icon: Clock },
+    { id: "wishlist", label: "Wishlist", icon: Heart },
+    { id: "calendar", label: "Calendar", icon: Calendar },
+    { id: "search", label: "Search", icon: Search },
+  ];
+
   return (
     <div className="ambient-bg flex h-screen flex-col overflow-hidden p-4">
-      <header className="glass-panel mb-3.5 flex shrink-0 items-center justify-between gap-4 rounded-2xl px-4 py-2.5">
+      <header className="glass-panel mb-3.5 flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-2.5">
         <div className="flex items-center gap-2.5">
           <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-violet-500 to-sky-400 text-xs font-black text-white shadow">
             A
@@ -178,52 +290,28 @@ export function App() {
           </span>
         </div>
 
-        <nav className="flex items-center gap-1 rounded-xl border border-white/10 bg-black/40 p-1">
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedId(null);
-              setTab("latest");
-            }}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
-              tab === "latest" && selectedId === null
-                ? "border border-violet-300/40 bg-violet-600/50 text-white"
-                : "text-slate-400 hover:text-white"
-            }`}
-          >
-            <Flame className="h-3.5 w-3.5" />
-            Latest Episodes
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedId(null);
-              setTab("calendar");
-            }}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
-              tab === "calendar" && selectedId === null
-                ? "border border-violet-300/40 bg-violet-600/50 text-white"
-                : "text-slate-400 hover:text-white"
-            }`}
-          >
-            <Calendar className="h-3.5 w-3.5" />
-            Calendar
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedId(null);
-              setTab("search");
-            }}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
-              tab === "search" && selectedId === null
-                ? "border border-violet-300/40 bg-violet-600/50 text-white"
-                : "text-slate-400 hover:text-white"
-            }`}
-          >
-            <Search className="h-3.5 w-3.5" />
-            Search
-          </button>
+        <nav className="flex flex-wrap items-center gap-1 rounded-xl border border-white/10 bg-black/40 p-1">
+          {navTabs.map(({ id, label, icon: Icon }) => {
+            const active = tab === id && selectedId === null;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => {
+                  setSelectedId(null);
+                  setTab(id);
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  active
+                    ? "border border-violet-300/40 bg-violet-600/50 text-white"
+                    : "text-slate-400 hover:text-white"
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {label}
+              </button>
+            );
+          })}
         </nav>
 
         <button
@@ -244,7 +332,7 @@ export function App() {
             <span>
               {[
                 !envStatus.mpvFound ? "MPV (mpv.exe) not found" : null,
-                !envStatus.pythonFound ? "Python 3 not found on PATH" : null,
+                !envStatus.pythonFound ? "Python 3 not found" : null,
                 !envStatus.resolverReachable
                   ? envStatus.resolverConfigured
                     ? "Configured resolver command not found"
@@ -285,7 +373,7 @@ export function App() {
                 className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300/40 bg-amber-500/25 px-3 py-1 font-semibold text-amber-100 transition hover:bg-amber-500/35"
               >
                 <Download className="h-3.5 w-3.5" />
-                Install Python 3.12 (Winget)
+                Install Python (Winget)
               </button>
             )}
             <button
@@ -312,7 +400,12 @@ export function App() {
 
       <main className="min-h-0 flex-1 overflow-y-auto pr-1">
         {selectedId !== null ? (
-          <DetailsView animeId={selectedId} onBack={() => setSelectedId(null)} />
+          <DetailsView
+            animeId={selectedId}
+            onBack={() => setSelectedId(null)}
+            inWishlist={wishlistIds.has(selectedId)}
+            onToggleWishlist={handleToggleWishlist}
+          />
         ) : tab === "latest" ? (
           <section className="flex flex-col gap-3">
             <div className="glass-panel flex items-center justify-between rounded-2xl px-4 py-2.5">
@@ -328,9 +421,160 @@ export function App() {
             </div>
             <div className="grid grid-cols-[repeat(auto-fill,minmax(185px,1fr))] gap-4">
               {latest.map((item) => (
-                <AnimeCard key={item.id} item={item} onSelect={setSelectedId} />
+                <AnimeCard
+                  key={item.id}
+                  item={item}
+                  onSelect={setSelectedId}
+                  inWishlist={wishlistIds.has(item.id)}
+                  onToggleWishlist={handleToggleWishlist}
+                />
               ))}
             </div>
+          </section>
+        ) : tab === "continue" ? (
+          <section className="flex flex-col gap-3">
+            <div className="glass-panel flex items-center justify-between rounded-2xl px-4 py-2.5">
+              <span className="text-sm font-bold text-white">
+                Continue Watching ({continueList.length})
+              </span>
+              {resumeError && (
+                <span className="text-xs font-medium text-rose-300">{resumeError}</span>
+              )}
+            </div>
+            {continueList.length === 0 ? (
+              <div className="glass-panel rounded-2xl p-8 text-center text-sm text-slate-400">
+                No in-progress episodes yet. Close MPV mid-episode to save your exact resume timestamp.
+              </div>
+            ) : (
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(185px,1fr))] gap-4">
+                {continueList.map((entry) => {
+                  const pct =
+                    entry.duration > 0
+                      ? Math.min(100, Math.max(0, (entry.position / entry.duration) * 100))
+                      : 0;
+                  const isResuming = resumingId === entry.anime.id;
+                  return (
+                    <div
+                      key={entry.anime.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => handleDirectResume(entry)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          handleDirectResume(entry);
+                        }
+                      }}
+                      className="group glass-panel flex cursor-pointer flex-col rounded-2xl p-2.5 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-violet-400/60 hover:bg-[#262a42]/75"
+                    >
+                      <div className="relative aspect-[3/4.15] w-full overflow-hidden rounded-xl bg-white/5">
+                        {entry.anime.posterUrl ? (
+                          <img
+                            src={entry.anime.posterUrl}
+                            alt={entry.anime.title}
+                            loading="lazy"
+                            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                          />
+                        ) : (
+                          <div className="flex h-full items-center justify-center text-xs text-slate-500">
+                            No Poster
+                          </div>
+                        )}
+
+                        <div className="absolute inset-0 flex items-center justify-center bg-black/35 opacity-0 transition group-hover:opacity-100">
+                          {isResuming ? (
+                            <Loader2 className="h-9 w-9 animate-spin text-violet-300" />
+                          ) : (
+                            <div className="rounded-full border border-white/25 bg-violet-600/85 p-3 text-white shadow-lg">
+                              <Play className="h-5 w-5 fill-current" />
+                            </div>
+                          )}
+                        </div>
+
+                        {isResuming && (
+                          <div className="absolute inset-0 flex items-center justify-center bg-black/50">
+                            <Loader2 className="h-9 w-9 animate-spin text-violet-300" />
+                          </div>
+                        )}
+
+                        <div className="absolute right-2 top-2 flex gap-1 opacity-0 transition group-hover:opacity-100">
+                          <button
+                            type="button"
+                            title="Details"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedId(entry.anime.id);
+                            }}
+                            className="rounded-full border border-white/20 bg-black/55 p-1.5 text-slate-200 backdrop-blur-md hover:bg-black/80"
+                          >
+                            <Info className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Remove"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleRemoveContinue(entry.anime.id);
+                            }}
+                            className="rounded-full border border-white/20 bg-black/55 p-1.5 text-slate-200 backdrop-blur-md hover:bg-rose-600/80"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+
+                        <div className="absolute inset-x-0 bottom-0 h-1.5 bg-black/60">
+                          <div
+                            className="h-full bg-violet-500 transition-all"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+
+                      <h3
+                        title={entry.anime.title}
+                        className="mt-2.5 h-10 line-clamp-2 text-[13px] font-bold leading-snug text-slate-100"
+                      >
+                        {entry.anime.title}
+                      </h3>
+
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                        <span className="rounded-md border border-violet-400/40 bg-violet-500/25 px-1.5 py-0.5 text-[10.5px] font-bold text-violet-200">
+                          Ep {entry.episode}
+                        </span>
+                        <span className="rounded-md border border-white/15 bg-white/10 px-1.5 py-0.5 text-[10.5px] font-semibold text-slate-200">
+                          {formatDuration(entry.position)} / {formatDuration(entry.duration)}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        ) : tab === "wishlist" ? (
+          <section className="flex flex-col gap-3">
+            <div className="glass-panel flex items-center justify-between rounded-2xl px-4 py-2.5">
+              <span className="text-sm font-bold text-white">
+                Wishlist ({wishlist.length})
+              </span>
+            </div>
+            {wishlist.length === 0 ? (
+              <div className="glass-panel rounded-2xl p-8 text-center text-sm text-slate-400">
+                Your wishlist is empty. Click the heart icon on any anime card to save it here.
+              </div>
+            ) : (
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(185px,1fr))] gap-4">
+                {wishlist.map((item) => (
+                  <AnimeCard
+                    key={item.id}
+                    item={item}
+                    onSelect={setSelectedId}
+                    inWishlist
+                    onToggleWishlist={handleToggleWishlist}
+                  />
+                ))}
+              </div>
+            )}
           </section>
         ) : tab === "calendar" ? (
           <section className="flex flex-col gap-3">
@@ -370,6 +614,8 @@ export function App() {
                   item={item}
                   onSelect={setSelectedId}
                   showTime
+                  inWishlist={wishlistIds.has(item.id)}
+                  onToggleWishlist={handleToggleWishlist}
                 />
               ))}
             </div>
@@ -390,7 +636,13 @@ export function App() {
             <p className="px-1 text-xs font-medium text-slate-300">{searchStatus}</p>
             <div className="grid grid-cols-[repeat(auto-fill,minmax(185px,1fr))] gap-4">
               {searchResults.map((item) => (
-                <AnimeCard key={item.id} item={item} onSelect={setSelectedId} />
+                <AnimeCard
+                  key={item.id}
+                  item={item}
+                  onSelect={setSelectedId}
+                  inWishlist={wishlistIds.has(item.id)}
+                  onToggleWishlist={handleToggleWishlist}
+                />
               ))}
             </div>
           </section>

@@ -8,6 +8,40 @@ interface SettingsModalProps {
   onClose: () => void;
 }
 
+function splitCommandArgs(raw: string): string[] {
+  const args: string[] = [];
+  let cur = "";
+  let quote: string | null = null;
+  let inToken = false;
+  for (const ch of raw) {
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      } else {
+        cur += ch;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      inToken = true;
+    } else if (/\s/.test(ch)) {
+      if (inToken) {
+        args.push(cur);
+        cur = "";
+        inToken = false;
+      }
+    } else {
+      cur += ch;
+      inToken = true;
+    }
+  }
+  if (inToken) args.push(cur);
+  return args;
+}
+
+function joinCommandArgs(args: string[]): string {
+  return args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(" ");
+}
+
 export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) => {
   const [mpvPath, setMpvPath] = useState("");
   const [resolverCmd, setResolverCmd] = useState("");
@@ -18,7 +52,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
     setSavedMsg("");
     invoke<AppConfig>("get_config").then((cfg) => {
       setMpvPath(cfg.mpvPath ?? "");
-      setResolverCmd((cfg.resolverCommand ?? []).join(" "));
+      setResolverCmd(joinCommandArgs(cfg.resolverCommand ?? []));
     });
   }, [open]);
 
@@ -26,7 +60,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    const parts = resolverCmd.trim() ? resolverCmd.trim().split(/\s+/) : [];
+    const parts = splitCommandArgs(resolverCmd.trim());
     try {
       await invoke("save_config", {
         config: {

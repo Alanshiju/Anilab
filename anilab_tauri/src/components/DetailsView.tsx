@@ -1,14 +1,21 @@
 import React, { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowLeft, Film, ListVideo, Play, Wrench, X } from "lucide-react";
-import { AnimeDetails, MatchOverride } from "../types";
+import { ArrowLeft, Film, Heart, ListVideo, Play, Wrench, X } from "lucide-react";
+import { AnimeDetails, AnimeSummary, MatchOverride } from "../types";
 
 interface DetailsViewProps {
   animeId: number;
   onBack: () => void;
+  inWishlist?: boolean;
+  onToggleWishlist?: (anime: AnimeSummary) => void;
 }
 
-export const DetailsView: React.FC<DetailsViewProps> = ({ animeId, onBack }) => {
+export const DetailsView: React.FC<DetailsViewProps> = ({
+  animeId,
+  onBack,
+  inWishlist = false,
+  onToggleWishlist,
+}) => {
   const [details, setDetails] = useState<AnimeDetails | null>(null);
   const [lastWatched, setLastWatched] = useState<string | null>(null);
   const [overrideEntry, setOverrideEntry] = useState<MatchOverride | null>(null);
@@ -53,6 +60,21 @@ export const DetailsView: React.FC<DetailsViewProps> = ({ animeId, onBack }) => 
     if (!details) return;
     setPlaying(true);
     setStatus(`Resolving Ep ${ep} for "${details.title}"...`);
+    const summary: AnimeSummary = {
+      id: details.id,
+      title: details.title,
+      romajiTitle: details.romajiTitle,
+      synonyms: details.synonyms,
+      posterUrl: details.posterUrl,
+      bannerImage: details.bannerImage,
+      format: details.format,
+      score: details.score,
+      latestEpisode: ep,
+      premiered: details.premiered,
+      status: details.status,
+      episodes: details.episodeCount,
+      description: details.description,
+    };
     try {
       const msg = await invoke<string>("play_episode", {
         animeId: details.id,
@@ -60,6 +82,8 @@ export const DetailsView: React.FC<DetailsViewProps> = ({ animeId, onBack }) => 
         altTitle: details.romajiTitle ?? null,
         synonyms: details.synonyms,
         episode: ep,
+        anime: summary,
+        startSeconds: null,
       });
       setLastWatched(ep);
       setStatus(msg);
@@ -223,6 +247,36 @@ export const DetailsView: React.FC<DetailsViewProps> = ({ animeId, onBack }) => 
             <Wrench className="h-4 w-4" />
             Fix Match / Override Title
           </button>
+
+          {onToggleWishlist && (
+            <button
+              type="button"
+              onClick={() =>
+                onToggleWishlist({
+                  id: details.id,
+                  title: details.title,
+                  romajiTitle: details.romajiTitle,
+                  synonyms: details.synonyms,
+                  posterUrl: details.posterUrl,
+                  bannerImage: details.bannerImage,
+                  format: details.format,
+                  score: details.score,
+                  premiered: details.premiered,
+                  status: details.status,
+                  episodes: details.episodeCount,
+                  description: details.description,
+                })
+              }
+              className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-sm font-semibold transition ${
+                inWishlist
+                  ? "border-rose-400/50 bg-rose-500/25 text-rose-100 hover:bg-rose-500/35"
+                  : "border-white/15 bg-white/10 text-white hover:bg-white/15"
+              }`}
+            >
+              <Heart className={`h-4 w-4 ${inWishlist ? "fill-current" : ""}`} />
+              {inWishlist ? "Wishlisted" : "Wishlist"}
+            </button>
+          )}
 
           {details.trailerUrl && (
             <button

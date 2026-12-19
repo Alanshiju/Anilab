@@ -4,11 +4,14 @@ mod player;
 mod resolver;
 mod storage;
 
-use models::{AnimeDetails, AnimeSummary, AppConfig, EnvironmentStatus, MatchOverride};
+use models::{
+    AnimeDetails, AnimeSummary, AppConfig, ContinueWatchingItem, EnvironmentStatus, MatchOverride,
+};
+use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use tauri::path::BaseDirectory;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -80,13 +83,13 @@ fn command_exists(bin: &str) -> bool {
     false
 }
 
-fn resolve_bundled_script(app: &tauri::AppHandle) -> Option<PathBuf> {
-    if let Ok(p) = app.path().resolve("resources/resolver.py", BaseDirectory::Resource) {
+fn resolve_bundled_resource(app: &tauri::AppHandle, rel: &str) -> Option<PathBuf> {
+    if let Ok(p) = app.path().resolve(rel, BaseDirectory::Resource) {
         if p.is_file() {
             return Some(p);
         }
     }
-    let dev_cand = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/resolver.py");
+    let dev_cand = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(rel);
     if dev_cand.is_file() {
         return Some(dev_cand);
     }
@@ -97,7 +100,7 @@ fn resolve_bundled_script(app: &tauri::AppHandle) -> Option<PathBuf> {
 fn check_environment(app: tauri::AppHandle) -> EnvironmentStatus {
     let cfg = storage::load_config();
     let mpv = player::find_mpv_executable(cfg.mpv_path.as_deref());
-    let python_found = resolver::find_python_executable().is_some();
+    let python_found = resolver::find_python_command().is_some();
     let resolver_configured = !cfg.resolver_command.is_empty();
     let custom_reachable = if let Some(first) = cfg.resolver_command.first() {
         if !command_exists(first) {
@@ -111,7 +114,8 @@ fn check_environment(app: tauri::AppHandle) -> EnvironmentStatus {
     } else {
         false
     };
-    let bundled_reachable = python_found && resolve_bundled_script(&app).is_some();
+    let bundled_reachable =
+        python_found && resolve_bundled_resource(&app, "resources/resolver.py").is_some();
     EnvironmentStatus {
         mpv_found: mpv.is_some(),
         mpv_path: mpv.map(|p| p.display().to_string()),
@@ -152,11 +156,11 @@ fn install_python() -> Result<String, String> {
         cmd.args([
             "-NoExit",
             "-Command",
-            "winget install -e --id Python.Python.3.12 --accept-package-agreements --accept-source-agreements",
+            "winget install -e --id Python.Python.3.13 --accept-package-agreements --accept-source-agreements",
         ]);
         cmd.creation_flags(CREATE_NEW_CONSOLE);
         cmd.spawn()
-            .map(|_| "Launched winget Python 3.12 installer in PowerShell.".to_string())
+            .map(|_| "Launched winget Python 3.13 installer in PowerShell.".to_string())
             .map_err(|e| format!("Failed to launch PowerShell winget installer: {e}"))
     }
     #[cfg(not(target_os = "windows"))]
@@ -194,6 +198,32 @@ fn save_match_override(anime_id: i64, override_entry: MatchOverride) -> Result<(
 }
 
 #[tauri::command]
+fn get_wishlist() -> Vec<AnimeSummary> {
+    storage::load_wishlist()
+}
+
+#[tauri::command]
+fn toggle_wishlist(anime: AnimeSummary) -> Result<Vec<AnimeSummary>, String> {
+    storage::toggle_wishlist(anime)
+}
+
+#[tauri::command]
+fn get_continue_watching() -> Vec<ContinueWatchingItem> {
+    storage::load_continue_watching()
+}
+
+#[tauri::command]
+fn remove_continue_watching(anime_id: i64) -> Result<Vec<ContinueWatchingItem>, String> {
+    storage::remove_continue_watching(anime_id)
+}
+
+#[derive(Deserialize)]
+struct MpvProgressPayload {
+    position: f64,
+    duration: f64,
+}
+
+#[tauri::command]
 async fn play_episode(
     app: tauri::AppHandle,
     anime_id: i64,
@@ -201,29 +231,85 @@ async fn play_episode(
     alt_title: Option<String>,
     synonyms: Vec<String>,
     episode: String,
+    anime: Option<AnimeSummary>,
+    start_seconds: Option<f64>,
 ) -> Result<String, String> {
-    let bundled = resolve_bundled_script(&app);
-    tokio::task::spawn_blocking(move || {
+    let bundled_resolver = resolve_bundled_resource(&app, "resources/resolver.py");
+    let track_lua = resolve_bundled_resource(&app, "resources/track_progress.lua");
+    let ep_clone = episode.clone();
+    let title_clone = title.clone();
+    let alt_clone = alt_title.clone();
+    let syn_clone = synonyms.clone();
+
+    let (mut child, progress_path, mpv_display) = tokio::task::spawn_blocking(move || {
         let cfg = storage::load_config();
         let overrides = storage::load_match_overrides();
         let ov = overrides.get(&anime_id);
         let stream = resolver::resolve_stream(
             &cfg,
-            bundled.as_deref(),
+            bundled_resolver.as_deref(),
             ov,
-            &title,
-            alt_title.as_deref(),
-            &synonyms,
-            &episode,
+            &title_clone,
+            alt_clone.as_deref(),
+            &syn_clone,
+            &ep_clone,
         )?;
         let mpv_exe = player::find_mpv_executable(cfg.mpv_path.as_deref())
             .ok_or_else(|| "mpv.exe not found. Set mpvPath in Settings or install mpv.".to_string())?;
-        player::launch_mpv(&mpv_exe, &stream)?;
-        let _ = storage::set_last_watched(anime_id, &episode);
-        Ok(format!("Playing Ep {episode} in MPV ({})", mpv_exe.display()))
+        let (child, prog_path) =
+            player::launch_mpv(&mpv_exe, &stream, start_seconds, track_lua.as_deref())?;
+        let _ = storage::set_last_watched(anime_id, &ep_clone);
+        Ok::<_, String>((child, prog_path, mpv_exe.display().to_string()))
     })
     .await
-    .map_err(|e| format!("Playback task failed: {e}"))?
+    .map_err(|e| format!("Playback task failed: {e}"))??;
+
+    let summary = anime.unwrap_or(AnimeSummary {
+        id: anime_id,
+        title,
+        romaji_title: alt_title,
+        synonyms,
+        poster_url: None,
+        banner_image: None,
+        format: None,
+        score: None,
+        latest_episode: Some(episode.clone()),
+        airing_at: None,
+        premiered: None,
+        status: None,
+        episodes: None,
+        description: None,
+    });
+
+    let ep_msg = episode.clone();
+    let app_handle = app.clone();
+    tokio::spawn(async move {
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = child.wait();
+            if let Some(path) = progress_path {
+                if let Ok(raw) = std::fs::read_to_string(&path) {
+                    if let Ok(p) = serde_json::from_str::<MpvProgressPayload>(&raw) {
+                        if p.duration > 0.0 && (p.position / p.duration) >= 0.92 {
+                            let _ = storage::set_last_watched(anime_id, &episode);
+                            let _ = storage::remove_continue_watching(anime_id);
+                        } else if p.position > 5.0 {
+                            let _ = storage::upsert_continue_watching(
+                                summary,
+                                &episode,
+                                p.position,
+                                p.duration,
+                            );
+                        }
+                    }
+                }
+                let _ = std::fs::remove_file(&path);
+            }
+        })
+        .await;
+        let _ = app_handle.emit("continue-watching-updated", ());
+    });
+
+    Ok(format!("Playing Ep {ep_msg} in MPV ({mpv_display})"))
 }
 
 #[tauri::command]
@@ -281,6 +367,10 @@ pub fn run() {
             get_last_watched,
             get_match_override,
             save_match_override,
+            get_wishlist,
+            toggle_wishlist,
+            get_continue_watching,
+            remove_continue_watching,
             play_episode,
             open_external_url,
         ])

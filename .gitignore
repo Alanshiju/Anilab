@@ -20,6 +20,8 @@ __pycache__/
 # Local user runtime & logs
 state.json
 config.json
+wishlist.json
+continue_watching.json
 match_overrides.json
 streams.json
 *.log

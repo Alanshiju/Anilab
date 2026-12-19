@@ -1,6 +1,7 @@
 use crate::models::StreamResult;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -68,7 +69,12 @@ pub fn find_mpv_executable(override_path: Option<&str>) -> Option<PathBuf> {
     None
 }
 
-pub fn launch_mpv(mpv_exe: &Path, stream: &StreamResult) -> Result<(), String> {
+pub fn launch_mpv(
+    mpv_exe: &Path,
+    stream: &StreamResult,
+    start_seconds: Option<f64>,
+    track_lua: Option<&Path>,
+) -> Result<(Child, Option<PathBuf>), String> {
     let mut cmd = Command::new(mpv_exe);
     cmd.args([
         "--no-ytdl",
@@ -78,6 +84,28 @@ pub fn launch_mpv(mpv_exe: &Path, stream: &StreamResult) -> Result<(), String> {
         "--cache-secs=90",
         "--demuxer-max-bytes=120M",
     ]);
+
+    if let Some(start) = start_seconds {
+        if start > 5.0 {
+            cmd.arg(format!("--start={start:.1}"));
+        }
+    }
+
+    let mut progress_out: Option<PathBuf> = None;
+    if let Some(lua) = track_lua.filter(|p| p.is_file()) {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let out_path = std::env::temp_dir().join(format!(
+            "anilab_mpv_{}_{}.json",
+            std::process::id(),
+            ts
+        ));
+        cmd.arg(format!("--script={}", lua.display()));
+        cmd.arg(format!("--script-opts=anilab-out={}", out_path.display()));
+        progress_out = Some(out_path);
+    }
 
     let mut header_fields = Vec::new();
     for (k, v) in &stream.headers {
@@ -111,7 +139,8 @@ pub fn launch_mpv(mpv_exe: &Path, stream: &StreamResult) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
-    cmd.spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Failed to launch MPV ({}): {e}", mpv_exe.display()))
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to launch MPV ({}): {e}", mpv_exe.display()))?;
+    Ok((child, progress_out))
 }

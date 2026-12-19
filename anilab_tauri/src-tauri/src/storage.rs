@@ -1,4 +1,4 @@
-use crate::models::{AppConfig, MatchOverride, WatchState};
+use crate::models::{AnimeSummary, AppConfig, ContinueWatchingItem, MatchOverride, WatchState};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -149,4 +149,72 @@ pub fn save_match_override(anime_id: i64, ov: MatchOverride) -> Result<(), Strin
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let json = serde_json::to_string_pretty(&map).map_err(|e| e.to_string())?;
     fs::write(dir.join("match_overrides.json"), json).map_err(|e| e.to_string())
+}
+
+pub fn load_wishlist() -> Vec<AnimeSummary> {
+    let path = app_data_dir().join("wishlist.json");
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn toggle_wishlist(anime: AnimeSummary) -> Result<Vec<AnimeSummary>, String> {
+    let mut list = load_wishlist();
+    if let Some(pos) = list.iter().position(|it| it.id == anime.id) {
+        list.remove(pos);
+    } else {
+        list.insert(0, anime);
+    }
+    let dir = app_data_dir();
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let json = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
+    fs::write(dir.join("wishlist.json"), json).map_err(|e| e.to_string())?;
+    Ok(list)
+}
+
+pub fn load_continue_watching() -> Vec<ContinueWatchingItem> {
+    let path = app_data_dir().join("continue_watching.json");
+    let mut list: Vec<ContinueWatchingItem> = fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    list
+}
+
+fn save_continue_watching(list: &[ContinueWatchingItem]) -> Result<(), String> {
+    let dir = app_data_dir();
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let json = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
+    fs::write(dir.join("continue_watching.json"), json).map_err(|e| e.to_string())
+}
+
+pub fn upsert_continue_watching(
+    anime: AnimeSummary,
+    episode: &str,
+    position: f64,
+    duration: f64,
+) -> Result<Vec<ContinueWatchingItem>, String> {
+    let mut list = load_continue_watching();
+    list.retain(|it| it.anime.id != anime.id);
+    list.insert(
+        0,
+        ContinueWatchingItem {
+            anime,
+            episode: episode.to_string(),
+            position,
+            duration,
+            updated_at: now_secs(),
+        },
+    );
+    save_continue_watching(&list)?;
+    Ok(list)
+}
+
+pub fn remove_continue_watching(anime_id: i64) -> Result<Vec<ContinueWatchingItem>, String> {
+    let mut list = load_continue_watching();
+    list.retain(|it| it.anime.id != anime_id);
+    save_continue_watching(&list)?;
+    Ok(list)
 }

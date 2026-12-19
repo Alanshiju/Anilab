@@ -1,7 +1,8 @@
 use crate::models::{AppConfig, MatchOverride, StreamResult};
+use crate::storage::app_data_dir;
 use serde_json::Value;
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[cfg(target_os = "windows")]
@@ -9,6 +10,44 @@ use std::os::windows::process::CommandExt;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+/// Quote-aware command splitter that preserves Windows backslashes.
+#[allow(dead_code)]
+pub fn parse_command_args(raw: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut in_token = false;
+
+    for ch in raw.chars() {
+        match quote {
+            Some(q) if ch == q => {
+                quote = None;
+            }
+            Some(_) => {
+                cur.push(ch);
+            }
+            None if ch == '"' || ch == '\'' => {
+                quote = Some(ch);
+                in_token = true;
+            }
+            None if ch.is_whitespace() => {
+                if in_token {
+                    args.push(std::mem::take(&mut cur));
+                    in_token = false;
+                }
+            }
+            None => {
+                cur.push(ch);
+                in_token = true;
+            }
+        }
+    }
+    if in_token {
+        args.push(cur);
+    }
+    args
+}
 
 /// Strip brackets/punctuation (`[ ] ( ) { } : ! ? ,`) and collapse whitespace.
 pub fn sanitize_query(raw: &str) -> String {
@@ -121,20 +160,133 @@ pub fn build_candidates(
     out
 }
 
-pub fn find_python_executable() -> Option<String> {
-    for bin in ["python", "python3", "py"] {
-        if let Ok(path_env) = std::env::var("PATH") {
+fn is_windows_store_stub(path: &Path) -> bool {
+    path.to_string_lossy()
+        .to_ascii_lowercase()
+        .contains("\\microsoft\\windowsapps\\")
+}
+
+fn verify_python_candidate(bin: &str, prefix_args: &[&str]) -> bool {
+    let mut cmd = Command::new(bin);
+    cmd.args(prefix_args).arg("--version");
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let Ok(out) = cmd.output() else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let combined = format!("{stdout} {stderr}");
+    combined.trim().starts_with("Python 3.")
+}
+
+/// Locate a real Python 3 interpreter (ignoring Windows Store aliases).
+pub fn find_python_command() -> Option<Vec<String>> {
+    let mut candidates: Vec<(String, Vec<&'static str>)> = Vec::new();
+
+    #[cfg(target_os = "windows")]
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let py_root = PathBuf::from(local).join("Programs").join("Python");
+        if let Ok(entries) = std::fs::read_dir(py_root) {
+            let mut dirs: Vec<PathBuf> = entries
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_dir()
+                        && p.file_name()
+                            .and_then(|n| n.to_str())
+                            .map(|n| n.starts_with("Python3"))
+                            .unwrap_or(false)
+                })
+                .collect();
+            dirs.sort();
+            dirs.reverse();
+            for d in dirs {
+                let exe = d.join("python.exe");
+                if exe.is_file() {
+                    candidates.push((exe.display().to_string(), vec![]));
+                }
+            }
+        }
+    }
+
+    if let Ok(path_env) = std::env::var("PATH") {
+        for bin in ["python", "python3"] {
             for dir in std::env::split_paths(&path_env) {
                 for ext in ["", ".exe"] {
                     let cand = dir.join(format!("{bin}{ext}"));
-                    if cand.is_file() {
-                        return Some(cand.display().to_string());
+                    if cand.is_file() && !is_windows_store_stub(&cand) {
+                        candidates.push((cand.display().to_string(), vec![]));
                     }
                 }
             }
         }
     }
+
+    candidates.push(("py".to_string(), vec!["-3"]));
+
+    for (bin, args) in candidates {
+        if verify_python_candidate(&bin, &args) {
+            let mut out = vec![bin];
+            out.extend(args.into_iter().map(str::to_string));
+            return Some(out);
+        }
+    }
     None
+}
+
+#[cfg(target_os = "windows")]
+fn win_short_path(path: &Path) -> Option<String> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    extern "system" {
+        fn GetShortPathNameW(
+            lpszLongPath: *const u16,
+            lpszShortPath: *mut u16,
+            cchBuffer: u32,
+        ) -> u32;
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let len = unsafe { GetShortPathNameW(wide.as_ptr(), std::ptr::null_mut(), 0) };
+    if len == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; len as usize];
+    let written = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), len) };
+    if written == 0 || written >= len {
+        return None;
+    }
+    let os = std::ffi::OsString::from_wide(&buf[..written as usize]);
+    Some(os.to_string_lossy().into_owned())
+}
+
+fn space_safe_temp_dir() -> Option<String> {
+    let cur = std::env::temp_dir();
+    let cur_str = cur.to_string_lossy();
+    if !cur_str.contains(' ') {
+        return Some(cur_str.into_owned());
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(short) = win_short_path(&cur) {
+        if !short.contains(' ') {
+            return Some(short);
+        }
+    }
+    let fallback = app_data_dir().join("tmp");
+    let _ = std::fs::create_dir_all(&fallback);
+    #[cfg(target_os = "windows")]
+    if let Some(short) = win_short_path(&fallback) {
+        if !short.contains(' ') {
+            return Some(short);
+        }
+    }
+    let sd = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
+    let root_tmp = PathBuf::from(format!("{sd}\\Temp\\AniLabTauri"));
+    let _ = std::fs::create_dir_all(&root_tmp);
+    Some(root_tmp.display().to_string())
 }
 
 pub fn resolve_stream(
@@ -147,15 +299,20 @@ pub fn resolve_stream(
     episode: &str,
 ) -> Result<StreamResult, String> {
     let effective_cmd: Vec<String> = if !config.resolver_command.is_empty() {
-        config.resolver_command.clone()
-    } else if let (Some(script), Some(py)) = (
+        if config.resolver_command.len() == 1 && config.resolver_command[0].contains(' ') && !Path::new(&config.resolver_command[0]).is_file() {
+            parse_command_args(&config.resolver_command[0])
+        } else {
+            config.resolver_command.clone()
+        }
+    } else if let (Some(script), Some(mut py_cmd)) = (
         bundled_resolver.filter(|p| p.is_file()),
-        find_python_executable(),
+        find_python_command(),
     ) {
-        vec![py, script.display().to_string()]
+        py_cmd.push(script.display().to_string());
+        py_cmd
     } else {
         return Err(
-            "No local resolver command is configured and bundled resources/resolver.py + Python was not found.".to_string()
+            "No local resolver command is configured and bundled resources/resolver.py + Python 3 was not found.".to_string()
         );
     };
 
@@ -198,6 +355,11 @@ pub fn resolve_stream(
 
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
+
+    if let Some(safe_tmp) = space_safe_temp_dir() {
+        cmd.env("TEMP", &safe_tmp);
+        cmd.env("TMP", &safe_tmp);
+    }
 
     let output = cmd
         .output()

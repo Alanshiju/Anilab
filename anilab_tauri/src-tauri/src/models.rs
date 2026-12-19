@@ -73,6 +73,16 @@ pub struct WatchState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContinueWatchingItem {
+    pub anime: AnimeSummary,
+    pub episode: String,
+    pub position: f64,
+    pub duration: f64,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubtitleTrack {
     pub url: String,
     pub lang: Option<String>,
