@@ -20,7 +20,7 @@ format
 status
 averageScore
 episodes
-nextAiringEpisode { episode }
+nextAiringEpisode { episode airingAt }
 season
 seasonYear
 duration
@@ -98,12 +98,22 @@ fn map_summary(media: &Value, episode_override: Option<i64>, airing_at: Option<i
         .and_then(Value::as_f64)
         .map(|v| format!("{:.1}", v / 10.0));
 
+    let next_ep_u64 = media
+        .get("nextAiringEpisode")
+        .and_then(|n| n.get("episode"))
+        .and_then(Value::as_u64);
+    let status_str = media.get("status").and_then(Value::as_str);
+    let total_eps_u64 = media.get("episodes").and_then(Value::as_u64);
+
+    let latest_released_episode: Option<u32> = match next_ep_u64 {
+        Some(n) if n > 1 => Some((n - 1) as u32),
+        _ if status_str == Some("FINISHED") => total_eps_u64.map(|e| e as u32),
+        _ => None,
+    };
+
     let ep_val = episode_override.or_else(|| {
-        media
-            .get("nextAiringEpisode")
-            .and_then(|n| n.get("episode"))
-            .and_then(Value::as_i64)
-            .map(|n| (n - 1).max(1))
+        latest_released_episode
+            .map(i64::from)
             .or_else(|| media.get("episodes").and_then(Value::as_i64))
     });
 
@@ -122,8 +132,9 @@ fn map_summary(media: &Value, episode_override: Option<i64>, airing_at: Option<i
             media.get("season").and_then(Value::as_str),
             media.get("seasonYear").and_then(Value::as_i64),
         ),
-        status: media.get("status").and_then(Value::as_str).map(str::to_string),
+        status: status_str.map(str::to_string),
         episodes: media.get("episodes").and_then(Value::as_i64).map(|v| v as i32),
+        latest_released_episode,
         description: strip_html(media.get("description").and_then(Value::as_str)),
     })
 }
@@ -178,6 +189,7 @@ fn map_details(media: &Value) -> Option<AnimeDetails> {
         premiered: summary.premiered,
         duration,
         episode_count: summary.episodes,
+        latest_released_episode: summary.latest_released_episode,
         description: summary.description,
         trailer_url,
         studios,
@@ -349,7 +361,7 @@ pub async fn search_anime(client: &reqwest::Client, raw_query: &str) -> Result<V
 }
 
 pub async fn fetch_anime_details(client: &reqwest::Client, id: i64) -> Result<AnimeDetails, String> {
-    let cache_key = format!("details_{id}");
+    let cache_key = format!("details_v2_{id}");
     if let Some((cached, true)) = get_cached_json::<AnimeDetails>(&cache_key, Some(DETAILS_TTL_SECS)) {
         return Ok(cached);
     }

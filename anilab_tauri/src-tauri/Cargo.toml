@@ -1,13 +1,13 @@
 [package]
 name = "anilab-tauri"
-version = "2.1.0"
+version = "2.2.0"
 description = "AniLab Desktop - Tauri v2 Anime Catalog & Player"
 authors = ["AniLab"]
 edition = "2021"
 
 [lib]
 name = "anilab_tauri_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

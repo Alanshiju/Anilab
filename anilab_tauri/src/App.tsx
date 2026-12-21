@@ -56,7 +56,7 @@ function formatDuration(secs: number): string {
   if (h > 0) {
     return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
   }
-  return `${m}:${String(s).padStart(2, "0")}`;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
 function fuzzyScore(item: AnimeSummary, query: string): number {
@@ -542,7 +542,9 @@ export function App() {
                           Ep {entry.episode}
                         </span>
                         <span className="rounded-md border border-white/15 bg-white/10 px-1.5 py-0.5 text-[10.5px] font-semibold text-slate-200">
-                          {formatDuration(entry.position)} / {formatDuration(entry.duration)}
+                          {entry.duration > 0
+                            ? `${formatDuration(entry.position)} / ${formatDuration(entry.duration)}`
+                            : formatDuration(entry.position)}
                         </span>
                       </div>
                     </div>

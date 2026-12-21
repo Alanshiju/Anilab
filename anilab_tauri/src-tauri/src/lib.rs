@@ -226,6 +226,7 @@ struct MpvProgressPayload {
 #[tauri::command]
 async fn play_episode(
     app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
     anime_id: i64,
     title: String,
     alt_title: Option<String>,
@@ -241,7 +242,7 @@ async fn play_episode(
     let alt_clone = alt_title.clone();
     let syn_clone = synonyms.clone();
 
-    let (mut child, progress_path, mpv_display) = tokio::task::spawn_blocking(move || {
+    let (stream, mpv_exe) = tokio::task::spawn_blocking(move || {
         let cfg = storage::load_config();
         let overrides = storage::load_match_overrides();
         let ov = overrides.get(&anime_id);
@@ -256,13 +257,21 @@ async fn play_episode(
         )?;
         let mpv_exe = player::find_mpv_executable(cfg.mpv_path.as_deref())
             .ok_or_else(|| "mpv.exe not found. Set mpvPath in Settings or install mpv.".to_string())?;
-        let (child, prog_path) =
-            player::launch_mpv(&mpv_exe, &stream, start_seconds, track_lua.as_deref())?;
-        let _ = storage::set_last_watched(anime_id, &ep_clone);
-        Ok::<_, String>((child, prog_path, mpv_exe.display().to_string()))
+        Ok::<_, String>((stream, mpv_exe))
     })
     .await
     .map_err(|e| format!("Playback task failed: {e}"))??;
+
+    let (sub_targets, sub_temp_files) = player::prepare_subtitles(&state.http, &stream).await;
+    let mpv_display = mpv_exe.display().to_string();
+    let (mut child, progress_path) = player::launch_mpv(
+        &mpv_exe,
+        &stream,
+        start_seconds,
+        track_lua.as_deref(),
+        &sub_targets,
+    )?;
+    let _ = storage::set_last_watched(anime_id, &episode);
 
     let summary = anime.unwrap_or(AnimeSummary {
         id: anime_id,
@@ -278,31 +287,81 @@ async fn play_episode(
         premiered: None,
         status: None,
         episodes: None,
+        latest_released_episode: None,
         description: None,
     });
 
+    // Immediately record the anime in Continue Watching so even a 1-second session is kept.
+    let initial_pos = start_seconds.unwrap_or(0.0).max(0.0);
+    let existing_dur = storage::load_continue_watching()
+        .into_iter()
+        .find(|it| it.anime.id == anime_id && it.episode == episode)
+        .map(|it| it.duration)
+        .unwrap_or(0.0);
+    let _ = storage::upsert_continue_watching(summary.clone(), &episode, initial_pos, existing_dur);
+    let _ = app.emit("continue-watching-updated", ());
+
     let ep_msg = episode.clone();
     let app_handle = app.clone();
+    let launched_at = std::time::Instant::now();
     tokio::spawn(async move {
         let _ = tokio::task::spawn_blocking(move || {
             let _ = child.wait();
+            let elapsed_secs = launched_at.elapsed().as_secs_f64();
+
+            let mut saved_pos = initial_pos;
+            let mut saved_dur = existing_dur;
+            let mut got_file_progress = false;
+
             if let Some(path) = progress_path {
                 if let Ok(raw) = std::fs::read_to_string(&path) {
                     if let Ok(p) = serde_json::from_str::<MpvProgressPayload>(&raw) {
-                        if p.duration > 0.0 && (p.position / p.duration) >= 0.92 {
-                            let _ = storage::set_last_watched(anime_id, &episode);
-                            let _ = storage::remove_continue_watching(anime_id);
-                        } else if p.position > 5.0 {
-                            let _ = storage::upsert_continue_watching(
-                                summary,
-                                &episode,
-                                p.position,
-                                p.duration,
-                            );
+                        saved_pos = p.position.max(0.0);
+                        if p.duration > 0.0 {
+                            saved_dur = p.duration;
                         }
+                        got_file_progress = true;
                     }
                 }
                 let _ = std::fs::remove_file(&path);
+            }
+            for sub_path in sub_temp_files {
+                let _ = std::fs::remove_file(&sub_path);
+            }
+
+            if !got_file_progress || saved_pos <= 0.0 {
+                if elapsed_secs >= 0.5 {
+                    saved_pos = initial_pos + elapsed_secs;
+                }
+            }
+
+            let reached_ending = saved_dur > 0.0
+                && ((saved_dur - saved_pos) <= 180.0 || (saved_pos / saved_dur) >= 0.88);
+
+            if reached_ending {
+                let _ = storage::set_last_watched(anime_id, &episode);
+                let cur_ep_num = episode.trim().parse::<u32>().ok();
+                let is_series_finished = summary.status.as_deref() == Some("FINISHED")
+                    && summary.episodes.is_some()
+                    && cur_ep_num
+                        .map(|n| n as i32 >= summary.episodes.unwrap())
+                        .unwrap_or(false);
+
+                if is_series_finished {
+                    let _ = storage::upsert_continue_watching(
+                        summary,
+                        &episode,
+                        saved_dur,
+                        saved_dur,
+                    );
+                } else if let Some(n) = cur_ep_num {
+                    let next_ep = (n + 1).to_string();
+                    let _ = storage::upsert_continue_watching(summary, &next_ep, 0.0, 0.0);
+                } else {
+                    let _ = storage::upsert_continue_watching(summary, &episode, 0.0, saved_dur);
+                }
+            } else {
+                let _ = storage::upsert_continue_watching(summary, &episode, saved_pos, saved_dur);
             }
         })
         .await;

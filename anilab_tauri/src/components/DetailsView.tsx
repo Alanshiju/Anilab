@@ -73,6 +73,7 @@ export const DetailsView: React.FC<DetailsViewProps> = ({
       premiered: details.premiered,
       status: details.status,
       episodes: details.episodeCount,
+      latestReleasedEpisode: details.latestReleasedEpisode,
       description: details.description,
     };
     try {
@@ -187,6 +188,13 @@ export const DetailsView: React.FC<DetailsViewProps> = ({
                   Last Watched: Ep {lastWatched}
                 </span>
               )}
+              {details.latestReleasedEpisode != null && (
+                <span className="rounded-lg border border-sky-400/40 bg-sky-500/20 px-2.5 py-1 text-xs font-bold text-sky-200">
+                  {details.episodeCount != null
+                    ? `Released: Ep ${details.latestReleasedEpisode} / ${details.episodeCount}`
+                    : `Released: Ep ${details.latestReleasedEpisode}`}
+                </span>
+              )}
               {(overrideEntry?.query || overrideEntry?.index != null) && (
                 <span className="rounded-lg border border-violet-400/40 bg-violet-500/20 px-2.5 py-1 text-xs font-semibold text-violet-200">
                   Override: {overrideEntry.query || details.title}
@@ -230,6 +238,18 @@ export const DetailsView: React.FC<DetailsViewProps> = ({
             Play Next (Ep {nextEp})
           </button>
 
+          {details.latestReleasedEpisode != null && (
+            <button
+              type="button"
+              disabled={playing}
+              onClick={() => handlePlay(String(details.latestReleasedEpisode))}
+              className="inline-flex items-center gap-2 rounded-xl border border-sky-300/50 bg-sky-600/80 px-4 py-2 text-sm font-bold text-white transition hover:bg-sky-500 disabled:opacity-50"
+            >
+              <Play className="h-4 w-4 fill-current" />
+              Watch Latest (Ep {details.latestReleasedEpisode})
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setEpisodesOpen(true)}
@@ -264,6 +284,7 @@ export const DetailsView: React.FC<DetailsViewProps> = ({
                   premiered: details.premiered,
                   status: details.status,
                   episodes: details.episodeCount,
+                  latestReleasedEpisode: details.latestReleasedEpisode,
                   description: details.description,
                 })
               }

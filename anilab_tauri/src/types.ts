@@ -12,6 +12,7 @@ export interface AnimeSummary {
   premiered?: string | null;
   status?: string | null;
   episodes?: number | null;
+  latestReleasedEpisode?: number | null;
   description?: string | null;
 }
 
@@ -29,6 +30,7 @@ export interface AnimeDetails {
   premiered?: string | null;
   duration?: string | null;
   episodeCount?: number | null;
+  latestReleasedEpisode?: number | null;
   description?: string | null;
   trailerUrl?: string | null;
   studios: string[];

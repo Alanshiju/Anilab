@@ -17,6 +17,8 @@ pub struct AnimeSummary {
     pub premiered: Option<String>,
     pub status: Option<String>,
     pub episodes: Option<i32>,
+    #[serde(default)]
+    pub latest_released_episode: Option<u32>,
     pub description: Option<String>,
 }
 
@@ -36,6 +38,8 @@ pub struct AnimeDetails {
     pub premiered: Option<String>,
     pub duration: Option<String>,
     pub episode_count: Option<i32>,
+    #[serde(default)]
+    pub latest_released_episode: Option<u32>,
     pub description: Option<String>,
     pub trailer_url: Option<String>,
     pub studios: Vec<String>,
