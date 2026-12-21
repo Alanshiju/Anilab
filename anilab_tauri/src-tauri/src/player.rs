@@ -97,7 +97,17 @@ pub fn strip_vtt_style_blocks(content: &str) -> String {
     joined
 }
 
-fn subtitle_extension(url: &str) -> &'static str {
+fn detect_subtitle_extension(url: &str, content: &str) -> &'static str {
+    let trimmed = content.trim_start_matches('\u{feff}').trim_start();
+    if trimmed.starts_with("WEBVTT") {
+        return "vtt";
+    }
+    if trimmed.contains("[Script Info]") {
+        return "ass";
+    }
+    if trimmed.contains("-->") {
+        return "srt";
+    }
     let path_part = url.split('?').next().unwrap_or(url).to_ascii_lowercase();
     if path_part.ends_with(".srt") {
         "srt"
@@ -107,6 +117,16 @@ fn subtitle_extension(url: &str) -> &'static str {
         "ssa"
     } else {
         "vtt"
+    }
+}
+
+fn prepare_subtitle_payload(url: &str, raw_text: &str) -> (&'static str, String) {
+    let ext = detect_subtitle_extension(url, raw_text);
+    if ext == "vtt" {
+        let stripped_bom = raw_text.trim_start_matches('\u{feff}');
+        (ext, strip_vtt_style_blocks(stripped_bom))
+    } else {
+        (ext, raw_text.to_string())
     }
 }
 
@@ -176,13 +196,7 @@ pub async fn prepare_subtitles(
         }
 
         if let Some(raw_text) = downloaded {
-            let ext = subtitle_extension(url);
-            let stripped_bom = raw_text.trim_start_matches('\u{feff}');
-            let final_text = if ext == "vtt" || stripped_bom.starts_with("WEBVTT") {
-                strip_vtt_style_blocks(stripped_bom)
-            } else {
-                raw_text
-            };
+            let (ext, final_text) = prepare_subtitle_payload(url, &raw_text);
             let local_path = std::env::temp_dir()
                 .join(format!("anilab_sub_{pid}_{ts}_{idx}.{ext}"));
             if std::fs::write(&local_path, final_text.as_bytes()).is_ok() {
@@ -206,6 +220,11 @@ pub fn launch_mpv(
     track_lua: Option<&Path>,
     sub_targets: &[String],
 ) -> Result<(Child, Option<PathBuf>), String> {
+    let stream_url = stream.url.trim();
+    if stream_url.is_empty() {
+        return Err("Resolver returned an empty stream URL".to_string());
+    }
+
     let mut cmd = Command::new(mpv_exe);
     let sid_flag = if !sub_targets.is_empty() {
         "--sid=1"
@@ -276,7 +295,7 @@ pub fn launch_mpv(
         }
     }
 
-    cmd.arg(&stream.url);
+    cmd.arg(stream_url);
 
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
@@ -289,7 +308,10 @@ pub fn launch_mpv(
 
 #[cfg(test)]
 mod tests {
-    use super::strip_vtt_style_blocks;
+    use super::{detect_subtitle_extension, launch_mpv, prepare_subtitle_payload, strip_vtt_style_blocks};
+    use crate::models::StreamResult;
+    use std::collections::HashMap;
+    use std::path::Path;
 
     #[test]
     fn strips_vtt_style_blocks_and_preserves_cues() {
@@ -298,5 +320,37 @@ mod tests {
         assert!(out.starts_with("WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nHello world!\n"));
         assert!(!out.contains("STYLE"));
         assert!(!out.contains("color: yellow"));
+    }
+
+    #[test]
+    fn webvtt_from_jpeg_url_uses_vtt_extension_and_strips_style() {
+        let raw = "\u{feff}WEBVTT\n\nSTYLE\n::cue { font-size: 14px; }\n\n00:00:02.000 --> 00:00:04.000\nCaption line\n";
+        let (ext, cleaned) = prepare_subtitle_payload("https://cdn.example.com/subs/track.jpeg?tok=1", raw);
+        assert_eq!(ext, "vtt");
+        assert!(!cleaned.contains("STYLE"));
+        assert!(cleaned.contains("Caption line"));
+    }
+
+    #[test]
+    fn detects_ass_and_srt_from_content_and_rejects_empty_stream_url() {
+        assert_eq!(
+            detect_subtitle_extension("https://cdn.example.com/sub.png", "[Script Info]\nTitle: Test\n"),
+            "ass"
+        );
+        assert_eq!(
+            detect_subtitle_extension("https://cdn.example.com/sub.png", "1\n00:00:01,000 --> 00:00:02,000\nHi\n"),
+            "srt"
+        );
+
+        let empty_stream = StreamResult {
+            url: "   ".to_string(),
+            headers: HashMap::new(),
+            subtitles: vec![],
+            audio_url: None,
+            audio_urls: vec![],
+            quality: None,
+        };
+        let err = launch_mpv(Path::new("mpv.exe"), &empty_stream, None, None, &[]).unwrap_err();
+        assert_eq!(err, "Resolver returned an empty stream URL");
     }
 }
